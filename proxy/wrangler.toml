@@ -1,0 +1,8 @@
+name = "airpg-proxy"
+main = "worker.js"
+compatibility_date = "2024-09-01"
+
+[vars]
+CHAT_MODEL = "venice-uncensored-1-2"   # check Venice's model list; IDs change
+IMAGE_MODEL = "REPLACE_WITH_VENICE_IMAGE_MODEL_ID"
+KEEP_VENICE_PROMPT = "true"
