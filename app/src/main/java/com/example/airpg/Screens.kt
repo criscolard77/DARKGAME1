@@ -298,13 +298,13 @@ fun GameScreen(vm: AppViewModel) {
 
     Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 10.dp)) {
         TopBar(world.title, { vm.back() }) {
-            TextButton(onClick = { vm.go(Screen.STATUS) }) { Text("❤️ ${g.player.hp}") }
+            TextButton(onClick = { vm.go(Screen.STATUS) }) { Text("Lv ${g.player.level}  ❤️ ${g.player.hp}") }
             TextButton(onClick = { vm.go(Screen.GALLERY) }) { Text("🖼") }
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState,
             verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
             itemsIndexed(g.log) { i, e ->
-                LogItem(e, vm.settings, animate = vm.animateLast && vm.settings.typewriter && i >= freshStart)
+                LogItem(e, vm.settings, animate = vm.animateLast && vm.settings.typewriter && i >= freshStart, game = g)
             }
             vm.streamingText?.let { txt ->
                 item(key = "streaming") {
@@ -345,18 +345,19 @@ fun GameScreen(vm: AppViewModel) {
 }
 
 @Composable
-fun LogItem(e: LogEntry, s: Settings, animate: Boolean) {
+fun LogItem(e: LogEntry, s: Settings, animate: Boolean, game: SaveGame) {
     when (e.kind) {
         "narration" -> Card(Modifier.fillMaxWidth(),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
             TypeText(e.text, animate, s.textSize, Modifier.padding(12.dp), italic = true)
         }
         "npc" -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-            Portrait(e.speaker ?: "", e.emotion, 64.dp)
+            val id = e.speaker ?: ""
+            Portrait(id, e.emotion, 84.dp, portraitFile(game, id, e.emotion))
             Spacer(Modifier.width(8.dp))
             Card(Modifier.weight(1f)) {
                 Column(Modifier.padding(12.dp)) {
-                    Text("${(e.speaker ?: "???").cap()} ${EMOJI[e.emotion] ?: ""}", fontWeight = FontWeight.Bold, fontSize = (s.textSize - 2).sp)
+                    Text("${game.names[id] ?: id.cap()} ${EMOJI[e.emotion] ?: ""}", fontWeight = FontWeight.Bold, fontSize = (s.textSize - 2).sp)
                     TypeText(e.text, animate, s.textSize, Modifier)
                 }
             }
@@ -368,6 +369,11 @@ fun LogItem(e: LogEntry, s: Settings, animate: Boolean) {
             }
         }
         "roll" -> Text(e.text, Modifier.fillMaxWidth(), textAlign = TextAlign.Center, fontWeight = FontWeight.Bold)
+        "system" -> Card(Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF123A35))) {
+            Text("◆ System: " + e.text, Modifier.padding(12.dp), color = Color(0xFF2BD0AC), fontWeight = FontWeight.Bold,
+                fontSize = (s.textSize - 2).sp)
+        }
         "image" -> AsyncImage(File(e.text), null, Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)),
             contentScale = ContentScale.FillWidth)
     }
@@ -382,9 +388,17 @@ fun TypeText(text: String, animate: Boolean, sizeSp: Float, modifier: Modifier, 
     Text(text.take(n), modifier, fontSize = sizeSp.sp, fontStyle = if (italic) FontStyle.Italic else FontStyle.Normal)
 }
 
-/** Looks for drawable portrait_<id>_<emotion>, then portrait_<id>_neutral, then a letter badge. */
+/** Generated portrait for this emotion, else the neutral one, else null. */
+fun portraitFile(g: SaveGame, id: String, emotion: String): File? =
+    (g.portraits["$id|$emotion"] ?: g.portraits["$id|neutral"])?.let { File(it) }?.takeIf { it.exists() }
+
+/** Uses a generated portrait if there is one, then drawable portrait_<id>_<emotion>, then portrait_<id>_neutral, then a letter badge. */
 @Composable
-fun Portrait(speakerId: String, emotion: String, size: Dp) {
+fun Portrait(speakerId: String, emotion: String, size: Dp, file: File? = null) {
+    if (file != null) {
+        AsyncImage(file, speakerId, Modifier.size(size).clip(RoundedCornerShape(14.dp)), contentScale = ContentScale.Crop)
+        return
+    }
     val ctx = LocalContext.current
     val slug = speakerId.lowercase().trim().replace(" ", "_")
     val resId = remember(slug, emotion) {
@@ -412,9 +426,36 @@ fun StatusScreen(vm: AppViewModel) {
         TopBar("Status", { vm.back() })
         Text(p.name, style = MaterialTheme.typography.headlineSmall)
         if (p.backstory.isNotBlank()) Text(p.backstory, fontStyle = FontStyle.Italic)
+        Text("Level ${p.level}  ·  ${p.gold} gold", fontWeight = FontWeight.Bold)
         Text("HP ${p.hp}/${p.maxHp}")
-        LinearProgressIndicator(progress = { p.hp.toFloat() / p.maxHp.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth())
+        LinearProgressIndicator(progress = { p.hp.toFloat() / p.maxHp.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth(),
+            color = Color(0xFFFF7A59))
+        Text("MP ${p.mp}/${p.maxMp}")
+        LinearProgressIndicator(progress = { p.mp.toFloat() / p.maxMp.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth(),
+            color = Color(0xFF7AA8FF))
+        Text("XP ${p.xp}/${xpToNext(p.level)}")
+        LinearProgressIndicator(progress = { p.xp.toFloat() / xpToNext(p.level) }, modifier = Modifier.fillMaxWidth(),
+            color = Color(0xFFFFC65C))
         Section("Stats") { p.stats.forEach { (k, v) -> Text("${k.cap()}: +$v") } }
+        Section("Skills") { if (p.skills.isEmpty()) Text("None yet") else p.skills.forEach { Text("★ $it") } }
+        val met = (g.looks.keys + g.portraits.keys.map { it.substringBefore('|') }).distinct()
+        if (met.isNotEmpty()) Section("Characters (tap to redraw)") {
+            met.chunked(3).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { id ->
+                        Column(Modifier.weight(1f).clickable { vm.redrawPortrait(id) }, horizontalAlignment = Alignment.CenterHorizontally) {
+                            Portrait(id, "neutral", 96.dp, portraitFile(g, id, "neutral"))
+                            Text(g.names[id] ?: id.cap(), fontSize = 13.sp, maxLines = 1)
+                        }
+                    }
+                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+        if (p.factions.isNotEmpty()) Section("Factions") {
+            p.factions.forEach { (k, v) -> Text("$k: ${if (v > 0) "+" else ""}$v",
+                color = if (v > 0) Color(0xFF2BD0AC) else if (v < 0) Color(0xFFFF7A59) else Color.Unspecified) }
+        }
         Section("Inventory") { if (p.inventory.isEmpty()) Text("Nothing yet") else p.inventory.forEach { Text("• $it") } }
         Section("Relationships") {
             if (p.relationships.isEmpty()) Text("No bonds yet")
@@ -483,5 +524,21 @@ fun SettingsScreen(vm: AppViewModel) {
             Text("Stream text live (needs updated proxy)", Modifier.weight(1f))
             Switch(s.streaming, { vm.updateSettings(s.copy(streaming = it)) })
         }
+        Text("Images (each one is billed by OpenAI)", style = MaterialTheme.typography.titleMedium)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Scene art at key moments", Modifier.weight(1f))
+            Switch(s.sceneArt, { vm.updateSettings(s.copy(sceneArt = it)) })
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Generate character portraits", Modifier.weight(1f))
+            Switch(s.portraits, { vm.updateSettings(s.copy(portraits = it)) })
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Extra portrait per emotion (costs more)", Modifier.weight(1f))
+            Switch(s.emotionPortraits, { vm.updateSettings(s.copy(emotionPortraits = it)) }, enabled = s.portraits)
+        }
+        OutlinedTextField(s.artDirection, { vm.updateSettings(s.copy(artDirection = it)) }, Modifier.fillMaxWidth(),
+            label = { Text("Art direction (added to every image)") }, minLines = 3)
+        TextButton(onClick = { vm.updateSettings(s.copy(artDirection = DEFAULT_ART_DIRECTION)) }) { Text("Reset art direction") }
     }
 }

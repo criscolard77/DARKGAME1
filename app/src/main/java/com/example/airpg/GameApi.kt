@@ -71,9 +71,9 @@ class GameApi {
     }
 
     /** Returns a URL or data: URI for the generated image, or null. */
-    suspend fun sceneImage(s: Settings, prompt: String): String? = withContext(Dispatchers.IO) {
+    suspend fun sceneImage(s: Settings, prompt: String, size: String = "1536x1024"): String? = withContext(Dispatchers.IO) {
         runCatching {
-            val body = AppJson.encodeToString(mapOf("prompt" to prompt))
+            val body = AppJson.encodeToString(mapOf("prompt" to prompt, "size" to size))
             http.newCall(buildPost(s, "/image", body)).execute().use { r ->
                 AppJson.parseToJsonElement(r.body?.string().orEmpty()).jsonObject["url"]?.jsonPrimitive?.contentOrNull
             }

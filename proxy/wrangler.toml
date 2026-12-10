@@ -3,6 +3,9 @@ main = "worker.js"
 compatibility_date = "2024-09-01"
 
 [vars]
-CHAT_MODEL = "venice-uncensored-1-2"   # check Venice's model list; IDs change
-IMAGE_MODEL = "REPLACE_WITH_VENICE_IMAGE_MODEL_ID"
-KEEP_VENICE_PROMPT = "true"
+PROVIDER = "openai"            # "openai" or "venice"
+# Model IDs change often: check https://developers.openai.com/api/docs/models before deploying.
+CHAT_MODEL = "gpt-6.2-sol"     # any OpenAI chat model that supports Chat Completions + JSON mode
+IMAGE_MODEL = "gpt-image-2"    # any GPT Image model available to your account
+IMAGE_QUALITY = "medium"       # low | medium | high (higher costs more per image)
+KEEP_VENICE_PROMPT = "true"    # only used when PROVIDER = "venice"

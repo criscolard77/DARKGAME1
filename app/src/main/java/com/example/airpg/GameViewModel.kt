@@ -21,6 +21,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val api = GameApi()
     private val speaker = Speaker(ctx)
     private var pending: String? = null
+    private val drawing = mutableSetOf<String>()
 
     var screen by mutableStateOf(Screen.HOME); private set
     var settings by mutableStateOf(prefs.load()); private set
@@ -152,7 +153,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val g2 = store.save(applyTurn(game ?: cur, t))
                 game = g2; streamingText = null; saves = store.list(); animateLast = !streamed; pending = null
                 if (settings.tts) speaker.say(listOfNotNull(t.narration, t.dialogue).joinToString(" "))
-                t.scenePrompt?.takeIf { it.isNotBlank() }?.let { fetchScene(it, g2.id, world) }
+                if (settings.sceneArt) t.scenePrompt?.takeIf { it.isNotBlank() }?.let { fetchScene(it, g2.id, world) }
+                t.speaker?.takeIf { settings.portraits && !t.dialogue.isNullOrBlank() }?.let { sp ->
+                    val id = sp.lowercase()
+                    ensurePortrait(g2.id, world, id, "neutral")
+                    if (settings.emotionPortraits && t.emotion != "neutral") ensurePortrait(g2.id, world, id, t.emotion)
+                }
             } catch (e: Exception) {
                 error = e.message ?: "Network error"
                 game?.let { g -> game = g.copy(history = g.history.dropLast(1)) }
@@ -166,23 +172,80 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         c.relationships.forEach { (k, v) -> val key = k.lowercase(); rel[key] = ((rel[key] ?: 0) + v.roundToInt()).coerceIn(-5, 5) }
         val flags = g.player.flags.toMutableMap()
         c.flags.forEach { (k, v) -> flags[k] = (v as? JsonPrimitive)?.content ?: v.toString() }
-        val p = g.player.copy(
+        val fac = g.player.factions.toMutableMap()
+        c.factions.forEach { (k, v) -> fac[k] = ((fac[k] ?: 0) + v.roundToInt().coerceIn(-2, 2)).coerceIn(-10, 10) }
+        val system = mutableListOf<String>()
+        val newSkills = c.skillsGained.map { it.trim() }.filter { it.isNotBlank() && it !in g.player.skills }
+        newSkills.forEach { system += "New skill: $it" }
+        var p = g.player.copy(
             hp = (g.player.hp + c.hpDelta).coerceIn(0, g.player.maxHp),
+            mp = (g.player.mp + c.mpDelta).coerceIn(0, g.player.maxMp),
+            gold = (g.player.gold + c.goldDelta).coerceAtLeast(0),
+            xp = g.player.xp + c.xp.coerceIn(0, 500),
             inventory = (g.player.inventory + c.itemsGained).distinct() - c.itemsLost.toSet(),
-            flags = flags, relationships = rel
+            skills = g.player.skills + newSkills,
+            flags = flags, relationships = rel, factions = fac
         )
+        while (p.xp >= xpToNext(p.level)) {
+            p = p.copy(xp = p.xp - xpToNext(p.level), level = p.level + 1, maxHp = p.maxHp + 5, maxMp = p.maxMp + 5)
+            p = p.copy(hp = p.maxHp, mp = p.maxMp)
+            system += "LEVEL UP! Level ${p.level}. HP and MP fully restored."
+        }
         val add = mutableListOf<LogEntry>()
         if (t.narration.isNotBlank()) add += LogEntry("narration", t.narration)
         if (!t.dialogue.isNullOrBlank()) add += LogEntry("npc", t.dialogue, (t.speaker ?: "???").lowercase(), t.emotion)
+        if (system.isNotEmpty()) add += LogEntry("system", system.joinToString("\n"))
+        val sid = t.speaker?.lowercase()
+        val looks = if (sid != null && !t.speakerLook.isNullOrBlank() && sid !in g.looks) g.looks + (sid to t.speakerLook.take(500)) else g.looks
+        val names = if (sid != null && !t.speakerName.isNullOrBlank() && sid !in g.names) g.names + (sid to t.speakerName.take(40)) else g.names
         val summary = if (t.summaryUpdate.isNullOrBlank()) g.summary else "${g.summary} ${t.summaryUpdate}".trim().takeLast(3500)
         return g.copy(
-            player = p, summary = summary, log = g.log + add, lastTurn = t, turns = g.turns + 1,
+            player = p, summary = summary, log = g.log + add, lastTurn = t, turns = g.turns + 1, looks = looks, names = names,
             history = g.history + Msg("assistant", AppJson.encodeToString(t))
         )
     }
 
+    /** Finds how a character looks: what the AI described, else their entry in the world's setting. */
+    private fun lookFor(g: SaveGame, world: World, id: String): String? {
+        g.looks[id]?.let { return it }
+        world.npcs.firstOrNull { it.id == id && it.desc.isNotBlank() }?.let { return "${it.name}: ${it.desc}" }
+        val i = world.setting.indexOf("$id = ")
+        if (i < 0) return null
+        val rest = world.setting.substring(i + id.length + 3)
+        val end = Regex("""\. [a-z_]+ = |\n""").find(rest)?.range?.first ?: rest.length
+        return rest.substring(0, end).take(500)
+    }
+
+    /** Draws a character's portrait once (per emotion) and keeps it with the save. */
+    private fun ensurePortrait(slotId: String, world: World, id: String, emotion: String, force: Boolean = false) {
+        val key = "$id|$emotion"
+        val g0 = game?.takeIf { it.id == slotId } ?: return
+        if ((!force && key in g0.portraits) || key in drawing) return
+        val look = lookFor(g0, world, id) ?: return
+        drawing += key
+        viewModelScope.launch {
+            try {
+                val prompt = "Character portrait, head and shoulders, centered, facing the viewer. $look. " +
+                    "Expression: $emotion. Simple atmospheric background. ${world.imageStyle}. ${settings.artDirection}"
+                val ref = api.sceneImage(settings, prompt, "1024x1024") ?: return@launch
+                val bytes = api.fetchBytes(ref) ?: return@launch
+                val dir = File(ctx.filesDir, "portraits/$slotId").apply { mkdirs() }
+                val f = File(dir, "${id}_${emotion}_${System.currentTimeMillis()}.img").also { it.writeBytes(bytes) }
+                val g = game?.takeIf { it.id == slotId } ?: return@launch
+                g.portraits[key]?.let { File(it).delete() }
+                game = store.save(g.copy(portraits = g.portraits + (key to f.absolutePath)))
+            } finally { drawing -= key }
+        }
+    }
+
+    /** Redraws a character's neutral portrait (from the Status screen). */
+    fun redrawPortrait(id: String) {
+        val g = game ?: return
+        ensurePortrait(g.id, Worlds.byId(g.worldId), id, "neutral", force = true)
+    }
+
     private fun fetchScene(prompt: String, slotId: String, world: World) = viewModelScope.launch {
-        val ref = api.sceneImage(settings, "$prompt. ${world.imageStyle}") ?: return@launch
+        val ref = api.sceneImage(settings, "$prompt. ${world.imageStyle}. ${settings.artDirection}") ?: return@launch
         val bytes = api.fetchBytes(ref) ?: return@launch
         val dir = File(ctx.filesDir, "images/$slotId").apply { mkdirs() }
         val f = File(dir, "${System.currentTimeMillis()}.img").also { it.writeBytes(bytes) }

@@ -30,6 +30,7 @@ class SaveStore(private val ctx: Context) {
     fun delete(id: String) {
         File(dir, "$id.json").delete()
         File(ctx.filesDir, "images/$id").deleteRecursively()
+        File(ctx.filesDir, "portraits/$id").deleteRecursively()
     }
 }
 
